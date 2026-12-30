@@ -12,8 +12,9 @@ import { drawHud } from "./hud";
 import { MISSIONS, loadCampaign, saveMissionResult, type CampaignSave } from "./story";
 import { getAircraft, loadSelectedAircraft, saveSelectedAircraft, type AircraftId, type AircraftSpec } from "./aircraft";
 import type { PlayerCraft } from "./models";
+import { Multiplayer, emptyMp, type MpState } from "./multiplayer";
 
-export type Screen = "loading" | "menu" | "briefing" | "playing" | "paused" | "dead" | "results" | "error";
+export type Screen = "loading" | "menu" | "briefing" | "playing" | "paused" | "dead" | "results" | "error" | "lobby";
 export type Difficulty = "cadet" | "pilot" | "ace";
 export interface Settings { sensitivity: number; invert: boolean; volume: number; music: number; shake: boolean; quality: "high" | "low" }
 export interface UiState {
@@ -24,15 +25,15 @@ export interface UiState {
   objective: string; detail: string; radio: { who: string; text: string } | null; boss: number | null; bossLabel: string;
   cine: string | null; score: number; kills: number; time: number; accuracy: number; rank: string; best: number; phase: number; speed: number; alt: number;
   boosting: boolean; terrainWarn: boolean; mapOpen: boolean; deathTitle: string; deathReason: string;
-  campaign: CampaignSave;
+  campaign: CampaignSave; mp: MpState; incoming: boolean;
 }
-type Kind = "fighter" | "node" | "core" | "turret" | "reactor";
+type Kind = "fighter" | "node" | "core" | "turret" | "reactor" | "rival";
 export interface Unit {
   kind: Kind; label: string; obj: THREE.Object3D; pos: THREE.Vector3; vel: THREE.Vector3; r: number; hp: number; max: number; alive: boolean; shielded: boolean;
   head?: THREE.Object3D; cd: number; burst: number; fwd: THREE.Vector3; mode: number; modeT: number; away: THREE.Vector3; trail?: Ribbon; relay?: Relay; flash: number; speed: number;
 }
 interface Relay { group: THREE.Group; rings: THREE.Mesh[]; core: Unit; nodes: Unit[]; turrets: Unit[]; shield: THREE.Mesh; dead: boolean; woke: boolean; fall: number; pos: THREE.Vector3; name: string }
-interface Missile { on: boolean; obj: THREE.Object3D; p: THREE.Vector3; v: THREE.Vector3; target: Unit | null; life: number }
+interface Missile { on: boolean; obj: THREE.Object3D; p: THREE.Vector3; v: THREE.Vector3; target: Unit | null; life: number; ghost: boolean }
 
 const V = () => new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
@@ -85,17 +86,18 @@ export class Engine {
     cine: null, score: 0, kills: 0, time: 0, accuracy: 0, rank: "", best: Number(readStore(BEST) ?? 0),
     phase: 0, speed: this.aircraft.stats.cruiseSpeed, alt: 120, boosting: false, terrainWarn: false, mapOpen: false,
     deathTitle: "Shot down", deathReason: "Destroyed by hostile fire",
-    campaign: loadCampaign(),
+    campaign: loadCampaign(), mp: emptyMp(), incoming: false,
   };
+  readonly mp = new Multiplayer(this);
   private listeners = new Set<() => void>();
   subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
   snapshot = () => this.ui;
-  private set(p: Partial<UiState>) { this.ui = { ...this.ui, ...p }; this.listeners.forEach((f) => f()); }
+  set(p: Partial<UiState>) { this.ui = { ...this.ui, ...p }; this.listeners.forEach((f) => f()); }
 
   renderer!: THREE.WebGLRenderer; scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(62, 1, 1.5, 22000);
   private composer!: EffectComposer; private bloom!: UnrealBloomPass; private grade!: ShaderPass;
   private sun = new THREE.DirectionalLight(0xffdcae, 4.3);
-  world!: World; private mats!: Mats; private time = { value: 0 }; private skyWarmth = { value: 0 }; private sky!: THREE.Mesh;
+  world!: World; mats!: Mats; private time = { value: 0 }; private skyWarmth = { value: 0 }; private sky!: THREE.Mesh;
   private fx = new Particles(3200); private bolts = new Bolts(260); private debris!: Debris;
   readonly sound = new Sound();
 
@@ -153,7 +155,7 @@ export class Engine {
     this.mats = makeMaterials();
     this.buildPlayerCraft();
     this.debris = new Debris(this.mats.metal); this.scene.add(this.debris.mesh, this.fx.points, this.bolts.mesh);
-    for (let i = 0; i < 6; i++) { const obj = makeMissile(this.mats); obj.visible = false; this.scene.add(obj); this.shots3.push({ on: false, obj, p: V(), v: V(), target: null, life: 0 }); }
+    for (let i = 0; i < 18; i++) { const obj = makeMissile(this.mats); obj.visible = false; this.scene.add(obj); this.shots3.push({ on: false, obj, p: V(), v: V(), target: null, life: 0, ghost: false }); }
 
     const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: high ? 4 : 0 });
     this.composer = new EffectComposer(r, target);
@@ -224,7 +226,7 @@ export class Engine {
       gates: this.gates.map((g, i) => ({ x: g.pos.x, z: g.pos.z, cleared: i < this.gate, active: i === this.gate })),
       relays: this.relays.map((r) => ({ x: r.pos.x, z: r.pos.z, name: r.name, dead: r.dead, shielded: r.core.shielded })),
       boss: this.boss && !this.boss.dying ? { x: this.boss.pos.x, z: this.boss.pos.z, angle: this.boss.angle } : null,
-      fighters: this.units.filter((u) => u.kind === "fighter" && u.alive).map((u) => ({ x: u.pos.x, z: u.pos.z, ace: u.label === "Ace Guard" })),
+      fighters: this.units.filter((u) => (u.kind === "fighter" || u.kind === "rival") && u.alive).map((u) => ({ x: u.pos.x, z: u.pos.z, ace: u.label === "Ace Guard" })),
     };
   }
 
@@ -253,7 +255,8 @@ export class Engine {
         if (e.code === "Escape" && this.ui.screen === "briefing") this.toMenu();
         return;
       }
-      if (el?.tagName === "INPUT") return;
+      if (el?.tagName === "INPUT" && e.code !== "Escape") return;
+      if (this.mp.state.menu) { if (e.code === "Escape" && !e.repeat) this.pause(); return; }
       if (KEYS_CAPTURED.has(e.code)) e.preventDefault();
       if (e.repeat) return;
       this.keys.add(e.code);
@@ -267,7 +270,7 @@ export class Engine {
       if (e.code === "KeyF") this.launch();
     });
     addEventListener("keyup", (e) => this.keys.delete(e.code));
-    addEventListener("blur", () => { this.keys.clear(); this.input.fire = false; if (this.ui.screen === "playing" && !this.mapOpen) this.pause(); });
+    addEventListener("blur", () => { this.keys.clear(); this.input.fire = false; if (this.ui.screen === "playing" && !this.mapOpen && !this.mp.state.menu) this.pause(); });
     const c = this.hudCanvas;
     c.addEventListener("pointermove", (e) => {
       if (e.pointerType === "touch") return;
@@ -334,9 +337,9 @@ export class Engine {
     const m = this.shots3.find((s) => !s.on); if (!m) return;
     this.missiles--; this.side *= -1;
     const [rx, ry, rz] = this.ship.railOffset;
-    m.on = true; m.life = 6; m.target = this.lockT >= 1 ? this.lockTarget : null; m.obj.visible = true;
+    m.on = true; m.ghost = false; m.life = 6; m.target = this.lockT >= 1 ? this.lockTarget : null; m.obj.visible = true;
     m.p.copy(this.local(rx * this.side, ry, rz)); m.v.copy(this.vel).addScaledVector(UP, -14).addScaledVector(this.fwd, 60);
-    this.sound.missile();
+    this.mp.onMissile(m.p, m.v, m.target); this.sound.missile();
   }
 
   /* ================= screens ================= */
@@ -349,9 +352,53 @@ export class Engine {
     this.ship.group.visible = true;
   }
   toMenu() {
-    this.cine = null; this.hangarOpen = false; this.mapOpen = false; this.placeMenu(); this.sound.suspend(false);
+    this.mp.leave(); this.cine = null; this.hangarOpen = false; this.mapOpen = false; this.placeMenu(); this.sound.suspend(false);
     this.set({ screen: "menu", radio: null, cine: null, boss: null, terrainWarn: false, mapOpen: false, campaign: loadCampaign() });
   }
+  /* ================= online dogfight ================= */
+  /** Unit standing in for the local ship, so rivals' missiles can home on it. */
+  private self: Unit | null = null;
+  get untouchable() { return this.inv > 0 || this.hull <= 0; }
+  showLobby() {
+    this.cine = null; this.hangarOpen = false; this.mapOpen = false; this.placeMenu(); this.resetControls();
+    this.set({ screen: "lobby", radio: null, cine: null, boss: null, terrainWarn: false, mapOpen: false, incoming: false });
+  }
+  enterDogfight() {
+    this.cine = null; this.hangarOpen = false; this.mapOpen = false; this.difficulty = "pilot"; this.weaponsHot = true;
+    this.sound.start(); this.sound.volumes(this.settings.volume, this.settings.music); this.sound.intensity = 2;
+    this.clearActors(); this.applyMood(1); this.shots = this.hits = this.damage = this.runTime = 0;
+    this.self = { kind: "rival", label: "", obj: this.ship.group, pos: this.pos, vel: this.vel, r: 6, hp: 1, max: 1, alive: true, shielded: false, cd: 0, burst: 0, fwd: this.fwd, mode: 0, modeT: 0, away: V(), flash: 0, speed: 0 };
+    const st = this.aircraft.stats;
+    this.set({ screen: "playing", radio: null, cine: null, boss: null, score: 0, kills: 0, mapOpen: false, maxHull: st.hull, maxShield: st.shield, maxMissiles: st.missiles });
+  }
+  leaveDogfight() { this.sound.kill(); this.showLobby(); }
+  spawnAt(x: number, z: number, yaw: number) {
+    const st = this.aircraft.stats;
+    this.yaw = yaw; this.pitch = this.bank = this.roll = this.yawRate = this.pitchRate = 0; this.speed = st.cruiseSpeed;
+    // clear the terrain here and along the first few seconds of flight
+    let y = 240; for (let d = 0; d <= 600; d += 150) y = Math.max(y, this.ground(x - Math.sin(yaw) * d, z - Math.cos(yaw) * d, 120) + 60);
+    this.pos.set(x, y, z); this.hull = st.hull; this.shield = st.shield; this.missiles = st.missiles; this.boost = 100;
+    this.inv = 2.5; this.deadT = 0; this.slow = 1; this.hurt = 0; this.lockTarget = this.focus = null; this.lockT = 0;
+    this.ship.group.visible = true; this.tips.forEach((t) => t.reset()); this.camQ.setFromEuler(e1.set(0, yaw, 0, "YXZ"));
+  }
+  addRival(name: string, obj: THREE.Object3D) { const u = this.unit("rival", name, obj, 9, 100); u.alive = false; return u; }
+  flightState() {
+    const q = this.ship.group.quaternion, st = this.aircraft.stats;
+    return [this.pos.x, this.pos.y, this.pos.z, q.x, q.y, q.z, q.w, this.vel.x, this.vel.y, this.vel.z, this.hull + this.shield, st.hull + st.shield, (this.hull > 0 ? 1 : 0) | (this.boosting ? 2 : 0)];
+  }
+  rivalShot(p: THREE.Vector3, v: THREE.Vector3) { this.bolts.fire(p, v, 1.4, 0, false, true); this.sound.enemyGun(p.distanceTo(this.pos)); }
+  rivalMissile(p: THREE.Vector3, v: THREE.Vector3, target: Unit | "me" | null) {
+    const m = this.shots3.find((s) => !s.on); if (!m) return;
+    m.on = true; m.ghost = true; m.life = 6; m.p.copy(p); m.v.copy(v); m.target = target === "me" ? this.self : target; m.obj.visible = true;
+    if (target === "me") this.sound.lock();
+  }
+  takeRivalHit(d: number, from?: THREE.Vector3) { this.hurtPlayer(d, from); }
+  blowUp(u: Unit) {
+    this.fx.explode(u.pos, 3, u.vel); this.debris.burst(u.pos, u.vel, 14, 1.6); this.sound.boom(1.1, u.pos.distanceTo(this.pos));
+    if (this.lockTarget === u) { this.lockTarget = null; this.lockT = 0; }
+  }
+  confirmKill() { this.killMark = 1; this.sound.kill(); this.hull = this.hull > 0 ? Math.min(this.aircraft.stats.hull, this.hull + 25) : 0; }
+
   openBriefing(missionId: number) {
     this.sound.click(); this.hangarOpen = false; this.mapOpen = false;
     this.missionId = clamp(missionId, 0, MISSIONS.length - 1);
@@ -385,7 +432,10 @@ export class Engine {
     this.enterStep(this.step, true);
     this.set({ screen: "playing", mapOpen: false });
   }
-  pause() { if (this.ui.screen !== "playing" || this.hull <= 0) return; this.mapOpen = false; this.keys.clear(); this.input.fire = false; this.sound.suspend(true); this.set({ screen: "paused", mapOpen: false }); }
+  pause() {
+    if (this.mp.active) { this.keys.clear(); this.input.fire = false; if (this.mapOpen) this.toggleMap(); this.mp.setMenu(!this.mp.state.menu); return; }
+    if (this.ui.screen !== "playing" || this.hull <= 0) return; this.mapOpen = false; this.keys.clear(); this.input.fire = false; this.sound.suspend(true); this.set({ screen: "paused", mapOpen: false });
+  }
   resume() { this.sound.suspend(false); this.mapOpen = false; this.resetControls(); this.last = performance.now(); this.set({ screen: "playing", mapOpen: false }); }
   skip() { if (this.cine && this.cine.t > 0.5) this.cine.t = this.cine.dur; }
   apply(s: Settings) { this.settings = s; this.sound.volumes(s.volume, s.music); }
@@ -884,6 +934,7 @@ export class Engine {
     this.sound.boom(2.0, 0);
     this.sound.hurt();
     this.set({ hull: 0, shield: 0, deathTitle: title, deathReason: reason, terrainWarn: false });
+    if (this.mp.active) { this.slow = 1; this.mp.onDeath(); }
   }
 
   private hurtPlayer(d: number, from?: THREE.Vector3) {
@@ -894,18 +945,22 @@ export class Engine {
     if (this.hull <= 0) {
       this.hull = 0; this.deadT = 0.001; this.fx.explode(this.pos, 3.4, this.vel); this.debris.burst(this.pos, this.vel, 18, 1.7); this.ship.group.visible = false; this.sound.boom(1.5, 0); this.slow = 0.35;
       this.set({ hull: 0, deathTitle: "Shot down", deathReason: "Destroyed by hostile fire" });
+      if (this.mp.active) { this.slow = 1; this.mp.onDeath(); }
     }
   }
 
   private damageUnit(u: Unit, d: number) {
-    u.flash = 1; if (u.shielded) return;
+    u.flash = 1;
+    // Rivals track their own hull, so tell them about the hit. Scaled down: these fights should last.
+    if (u.kind === "rival") { this.mp.onHit(u, d > 50 ? 62 : d * 0.42); this.hitMark = 1; this.sound.hit(); return; }
+    if (u.shielded) return;
     u.hp -= d; this.hitMark = 1; this.sound.hit(); if (u.hp <= 0) this.kill(u);
   }
   private kill(u: Unit, credit = true) {
     if (!u.alive) return; u.alive = false; u.hp = 0;
     const big = u.kind === "core" || u.kind === "reactor", s = big ? 7 : u.kind === "fighter" ? 2.4 : 3.2, dist = u.pos.distanceTo(this.pos);
     this.fx.explode(u.pos, s, u.vel); this.debris.burst(u.pos, u.vel, big ? 24 : 9, big ? 3 : 1.5); this.sound.boom(big ? 1.8 : 0.8, dist); this.shake = Math.max(this.shake, (big ? 1 : 0.5) / (1 + dist / 260));
-    if (credit) { this.killMark = 1; this.sound.kill(); this.ui.kills++; this.ui.score += { fighter: 250, turret: 200, node: 150, core: 1000, reactor: 1500 }[u.kind]; this.hull = Math.min(this.aircraft.stats.hull, this.hull + 5); }
+    if (credit) { this.killMark = 1; this.sound.kill(); this.ui.kills++; this.ui.score += { fighter: 250, turret: 200, node: 150, core: 1000, reactor: 1500, rival: 0 }[u.kind]; this.hull = Math.min(this.aircraft.stats.hull, this.hull + 5); }
     if (u.kind === "fighter") { u.obj.removeFromParent(); }
     else if (u.kind === "turret") { u.head!.visible = false; } else u.obj.visible = false;
     if (u.kind === "core" && u.relay) {
@@ -925,9 +980,13 @@ export class Engine {
 
   private player(dt: number) {
     const inp = this.readStick();
-    const auto = !!this.cine || this.ui.screen === "menu" || this.ui.screen === "briefing" || this.ui.screen === "results";
+    const auto = !!this.cine || this.ui.screen === "menu" || this.ui.screen === "briefing" || this.ui.screen === "results" || this.ui.screen === "lobby";
     const sens = this.settings.sensitivity;
     const st = this.aircraft.stats;
+    if (this.mp.handsOff) {
+      inp.fire = inp.boost = inp.brake = false; this.usingKeyboardPitch = false;
+      this.stick.x = 0; this.stick.y = this.terrainWarn || this.pos.y < 60 ? (this.settings.invert ? 1 : -1) : 0;
+    }
 
     if (auto) {
       const look = Math.max(0, this.ground(this.pos.x + this.fwd.x * 260, this.pos.z + this.fwd.z * 260, 150));
@@ -1072,7 +1131,7 @@ export class Engine {
       if (gun) this.lead(gun, 860, t2); else t2.copy(this.aim);
       const v = t2.sub(m).normalize().multiplyScalar(860);
       v.x += (Math.random() - 0.5) * 6; v.y += (Math.random() - 0.5) * 6;
-      this.bolts.fire(m, v, 1.4, st.gunDamage, true);
+      this.bolts.fire(m, v, 1.4, st.gunDamage, true); this.mp.onShot(m, v);
       const isNeon = this.aircraft.id === "gemini-neon";
       this.fx.emit(m, this.vel.x, this.vel.y, this.vel.z, 0.05, 1.6, 2.4, isNeon ? 0.6 : 5, isNeon ? 4.2 : 2.4, isNeon ? 5 : 1, 0.9, 1, 0);
       this.sound.gun(); this.shake = Math.max(this.shake, 0.06);
@@ -1090,6 +1149,7 @@ export class Engine {
     const live = this.hull > 0 && !this.cine; let attackers = 0;
     for (const u of this.units) {
       u.flash = Math.max(0, u.flash - dt * 5);
+      if (u.kind === "rival") continue; // flown by Multiplayer
       if (!u.alive) {
         if (u.trail) { u.trail.push(u.pos, 0, dt, this.camera.position); if ((u.modeT += dt) > 2 && u.mode === 9) { u.trail.dispose(); u.trail = undefined; } if (u.mode !== 9) { u.mode = 9; u.modeT = 0; } }
         continue;
@@ -1151,6 +1211,7 @@ export class Engine {
       b.prev.copy(b.p); b.p.addScaledVector(b.v, dt);
       const near = (c: THREE.Vector3, r: number) => { t1.copy(b.p).sub(b.prev); const k = clamp(t2.copy(c).sub(b.prev).dot(t1) / t1.lengthSq(), 0, 1); return t2.copy(b.prev).addScaledVector(t1, k).distanceToSquared(c) < r * r; };
       if (b.mine) { for (const u of this.units) if (u.alive && near(u.pos, u.shielded && u.kind !== "fighter" ? u.r + 6 : u.r)) { b.on = false; this.hits++; this.fx.sparks(t2, u.shielded); this.damageUnit(u, b.dmg); break; } }
+      else if (b.ghost) { if (this.hull > 0 && near(this.pos, 5.2)) { b.on = false; this.fx.sparks(t2); } }
       else if (near(this.pos, 5.2)) { if (this.roll > 0) { b.v.multiplyScalar(-1); b.mine = true; continue; } b.on = false; this.fx.sparks(t2, true); this.hurtPlayer(b.dmg, t3.copy(b.p).addScaledVector(b.v, -0.5)); }
       if (!b.on) continue;
       if (this.boss && b.mine && !this.boss.dying) { const l = this.boss.group.worldToLocal(t1.copy(b.p)); if (Math.hypot(l.x / 46, (l.y - 4) / 38, l.z / 305) < 1) { b.on = false; this.fx.sparks(b.p); continue; } }
@@ -1165,7 +1226,8 @@ export class Engine {
       for (let i = 0; i < 2; i++) this.fx.emit(t2.copy(m.p).addScaledVector(m.v, -dt * i * 0.5), 0, 0, 0, 1.2, 0.9, 4.2, 0.85, 0.83, 0.8, 0.5, 0, 1);
       this.fx.emit(m.p, 0, 0, 0, 0.1, 2.2, 1, 5, 2.4, 0.8, 0.9, 1);
       let hit = m.life <= 0 || m.p.y < Math.max(0, this.world.heightAt(m.p.x, m.p.z));
-      for (const u of this.units) if (u.alive && u.pos.distanceTo(m.p) < u.r + 9.5) { this.damageUnit(u, 95); hit = true; break; }
+      if (m.ghost) { if (m.target && m.target.pos.distanceTo(m.p) < 16) hit = true; }
+      else for (const u of this.units) if (u.alive && u.pos.distanceTo(m.p) < u.r + 9.5) { this.damageUnit(u, 95); hit = true; break; }
       if (hit) { m.on = false; m.obj.visible = false; this.fx.explode(m.p, 1.7); this.sound.boom(0.7, m.p.distanceTo(this.pos)); }
     }
   }
@@ -1179,7 +1241,7 @@ export class Engine {
       this.cine.run(Math.min(this.cine.t, this.cine.dur), dt);
       fov = c.fov;
       if (this.cine.t >= this.cine.dur) { const d = this.cine.done; this.cine = null; this.slow = 1; this.set({ cine: null }); d(); }
-    } else if (this.ui.screen === "menu" || this.ui.screen === "briefing" || this.ui.screen === "results") {
+    } else if (this.ui.screen === "menu" || this.ui.screen === "briefing" || this.ui.screen === "results" || this.ui.screen === "lobby") {
       const showcase = this.hangarOpen && this.ui.screen === "menu";
       const dist = showcase ? 24 : 27;
       const a = showcase
@@ -1226,12 +1288,14 @@ export class Engine {
   /** Advance the simulation; separate from rendering so it can be stepped headlessly. */
   tick(raw: number) {
     const dt = raw * this.slow; this.time.value += dt;
-    const s = this.ui.screen; if (s === "paused" || s === "loading" || this.mapOpen) return;
+    const s = this.ui.screen; if (s === "paused" || s === "loading" || (this.mapOpen && !this.mp.active)) return;
+    if (this.self) this.self.alive = this.hull > 0;
+    this.mp.update(raw);
     if (this.hull > 0 || s === "menu" || s === "briefing") this.player(dt);
-    if (s === "playing" || s === "dead") { if (this.hull > 0 && s === "playing") this.direct(dt); this.enemies(dt); }
+    if (s === "playing" || s === "dead") { if (this.hull > 0 && s === "playing" && !this.mp.active) this.direct(dt); this.enemies(dt); }
     if (s === "results" && this.boss) this.boss.group.visible = false;
     this.projectiles(dt); this.fx.update(dt); this.debris.update(dt, this.fx); this.cam(raw);
-    if (this.deadT > 0 && s === "playing" && (this.deadT += raw) > 1.9) {
+    if (this.deadT > 0 && s === "playing" && !this.mp.active && (this.deadT += raw) > 1.9) {
       this.deadT = 0; this.slow = 1; this.sound.engine(0, false, false);
       this.set({ screen: "dead", radio: null, terrainWarn: false });
     }
@@ -1246,6 +1310,7 @@ export class Engine {
           missiles: this.missiles, maxMissiles: this.aircraft.stats.missiles,
           boost: this.boost, phase: this.phase, step: this.step, time: this.runTime,
           speed: this.speed, alt: this.pos.y, boosting: this.boosting, terrainWarn: this.terrainWarn, mapOpen: this.mapOpen,
+          incoming: this.shots3.some((m) => m.on && m.ghost && m.target !== null && m.target === this.self),
         });
       }
     }

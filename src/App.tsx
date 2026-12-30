@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent, t
 import { Engine, readStore, writeStore, type Difficulty, type Settings, type UiState } from "./game/engine";
 import { MISSIONS, nextStoryMissionId } from "./game/story";
 import { AIRCRAFT_LIST, getAircraft } from "./game/aircraft";
+import { DogfightHud, Lobby, inviteCode } from "./Lobby";
 
 const SAVE = "saltwing-settings-v2";
 const DIFFS: { id: Difficulty; name: string; note: string }[] = [
@@ -53,7 +54,9 @@ function Layer({
   engine: Engine; settings: Settings; change: (s: Settings) => void; diff: Difficulty; setDiff: (d: Difficulty) => void;
 }) {
   const ui = useSyncExternalStore(engine.subscribe, engine.snapshot);
-  const playing = ui.screen === "playing";
+  const playing = ui.screen === "playing" && !ui.mp.menu;
+  const atMenu = ui.screen === "menu", invited = useRef(false);
+  useEffect(() => { if (atMenu && !invited.current && inviteCode()) { invited.current = true; engine.showLobby(); } }, [atMenu, engine]);
   useEffect(() => { document.body.style.cursor = playing ? "none" : ""; }, [playing]);
   return (
     <>
@@ -63,7 +66,8 @@ function Layer({
       )}
       {ui.screen === "menu" && <Menu engine={engine} ui={ui} settings={settings} change={change} diff={diff} setDiff={setDiff} />}
       {ui.screen === "briefing" && <Briefing engine={engine} ui={ui} diff={diff} setDiff={setDiff} />}
-      {playing && <Hud ui={ui} engine={engine} />}
+      {ui.screen === "lobby" && <Lobby engine={engine} ui={ui} />}
+      {ui.screen === "playing" && <Hud ui={ui} engine={engine} />}
       {ui.screen === "paused" && <Paused engine={engine} ui={ui} settings={settings} change={change} />}
       {ui.screen === "dead" && (
         <Center title={ui.deathTitle} tint>
@@ -95,9 +99,9 @@ function Loading({ p }: { p: number }) {
   );
 }
 
-function Button({ children, primary, ...p }: { children: ReactNode; primary?: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+export function Button({ children, primary, ...p }: { children: ReactNode; primary?: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button {...p} className={`cut min-h-12 cursor-pointer px-7 py-2.5 text-lg font-semibold transition-colors duration-150 ${primary ? "bg-signal text-ink hover:bg-chalk" : "bg-deep/75 text-chalk hover:bg-chalk hover:text-ink"}`}>
+    <button {...p} className={`cut min-h-12 shrink-0 cursor-pointer disabled:cursor-default disabled:opacity-55 px-7 py-2.5 text-lg font-semibold transition-colors duration-150 ${primary ? "bg-signal text-ink hover:bg-chalk" : "bg-deep/75 text-chalk hover:bg-chalk hover:text-ink"}`}>
       {children}
     </button>
   );
@@ -201,6 +205,7 @@ function Menu({
             <Button primary autoFocus onClick={() => engine.openBriefing(nextId)}>
               {doneCount > 0 && doneCount < MISSIONS.length ? `Continue · ${nextMission.chapter}` : "Story Mode"}
             </Button>
+            <Button onClick={() => engine.showLobby()}>Multiplayer</Button>
             <Button aria-expanded={panel === "hangar"} onClick={() => toggle("hangar")}>
               Aircraft ({AIRCRAFT_LIST.length})
             </Button>
@@ -472,6 +477,7 @@ function Hud({ ui, engine }: { ui: UiState; engine: Engine }) {
   const cine = ui.cine !== null, touch = matchMedia("(pointer: coarse)").matches;
   const m = MISSIONS[ui.missionId] ?? MISSIONS[0];
   const craft = getAircraft(ui.aircraftId);
+  const online = ui.mp.status === "playing";
   const hullLow = ui.hull / Math.max(1, ui.maxHull) < 0.3;
   return (
     <div className="pointer-events-none absolute inset-0 hud-text">
@@ -486,14 +492,14 @@ function Hud({ ui, engine }: { ui: UiState; engine: Engine }) {
       )}
       {!cine && !ui.mapOpen && (
         <>
-          <div className="absolute top-5 left-5 max-w-[60vw] sm:top-8 sm:left-9">
+          {!online && <div className="absolute top-5 left-5 max-w-[60vw] sm:top-8 sm:left-9">
             <p className="text-xs font-semibold tracking-[0.18em] text-neon uppercase">
               {m.chapter} · {m.title} · Step {ui.step}/{ui.totalSteps}
             </p>
             <h2 className="mt-0.5 font-display text-3xl leading-none font-extrabold uppercase sm:text-4xl">{ui.objective}</h2>
             <p className="mt-1 text-base font-medium">{ui.detail}</p>
-          </div>
-          <p className="absolute top-5 right-5 text-right font-display text-3xl leading-none font-extrabold tabular-nums sm:top-8 sm:right-9 sm:text-4xl" aria-label="Score">{ui.score.toLocaleString()}</p>
+          </div>}
+          {!online && <p className="absolute top-5 right-5 text-right font-display text-3xl leading-none font-extrabold tabular-nums sm:top-8 sm:right-9 sm:text-4xl" aria-label="Score">{ui.score.toLocaleString()}</p>}
           {ui.boss !== null && (
             <div className="absolute top-24 left-1/2 w-[min(26rem,72vw)] xl:w-[30vw] -translate-x-1/2 sm:top-9">
               <div className="cut-sm h-3.5 bg-ink/50"><div className="h-full origin-left bg-signal transition-transform duration-200" style={{ transform: `scaleX(${ui.boss})` }} /></div>
@@ -523,9 +529,10 @@ function Hud({ ui, engine }: { ui: UiState; engine: Engine }) {
               ))}
             </div>
           </div>
-          {touch && <Touch engine={engine} />}
+          {touch && !ui.mp.menu && <Touch engine={engine} />}
         </>
       )}
+      {online && <DogfightHud engine={engine} ui={ui} touch={touch} />}
     </div>
   );
 }

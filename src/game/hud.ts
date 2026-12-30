@@ -48,20 +48,22 @@ export function drawHud(c: CanvasRenderingContext2D, g: Engine) {
   }
 
   for (const u of g.units) {
-    if (!u.alive) continue; const d = dist(u.pos); if (u.kind !== "fighter" && d > (u.relay ? 850 : 1150)) continue;
+    const rival = u.kind === "rival", air = rival || u.kind === "fighter";
+    if (!u.alive) continue; const d = dist(u.pos); if (!air && d > (u.relay ? 850 : 1150)) continue;
     const s = proj(u.pos), on = s.front && Math.abs(s.nx) < 1 && Math.abs(s.ny) < 1;
-    if (!on) { if (u.kind === "fighter" && d < 1600) { const e = edge(s); arrow(e.x, e.y, e.a, ACID, 10); } continue; }
+    if (!on) { if (air && (rival || d < 1600)) { const e = edge(s); arrow(e.x, e.y, e.a, ACID, 10); if (rival) text(u.label, e.x - Math.cos(e.a) * 30, e.y - Math.sin(e.a) * 24 + 4, CHALK, 12); } continue; }
     if (u.shielded) { if (d < 650) text("Shielded", s.x, s.y - 10, "rgba(230,242,74,.95)", 12); continue; }
     const r = Math.max(9, Math.min(46, (u.r * 1.25 * H) / (2 * Math.tan((g.camera.fov * Math.PI) / 360) * d))), k = r * 0.45, hot = u === g.lockTarget;
-    c.strokeStyle = hot ? RED : u.kind === "fighter" ? ACID : "rgba(230,242,74,.7)"; c.lineWidth = hot ? 2.5 : 1.5; c.beginPath();
+    c.strokeStyle = hot ? RED : air ? ACID : "rgba(230,242,74,.7)"; c.lineWidth = hot ? 2.5 : 1.5; c.beginPath();
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { c.moveTo(s.x + a * r, s.y + b * (r - k)); c.lineTo(s.x + a * r, s.y + b * r); c.lineTo(s.x + a * (r - k), s.y + b * r); }
     c.stroke();
     if (u.hp < u.max) { c.fillStyle = "rgba(12,28,34,.6)"; c.fillRect(s.x - r, s.y - r - 8, r * 2, 3); c.fillStyle = CHALK; c.fillRect(s.x - r, s.y - r - 8, (r * 2 * u.hp) / u.max, 3); }
+    if (rival) text(u.label, s.x, s.y - r - 14, CHALK, 13);
     if (hot) {
       const q = g.lockT, z = r + 7 + (1 - q) * 34; c.save(); c.translate(s.x, s.y); c.rotate(Math.PI / 4 + (1 - q) * 1.6); c.globalAlpha = 0.35 + q * 0.65; c.strokeRect(-z * 0.78, -z * 0.78, z * 1.56, z * 1.56); c.restore();
-      text(q >= 1 ? `Locked · ${Math.round(d)} m` : u.label, s.x, s.y + z * 1.1 + 18, q >= 1 ? RED : CHALK, 12);
+      text(q >= 1 ? `Locked · ${Math.round(d)} m` : rival ? `${Math.round(d)} m` : u.label, s.x, s.y + z * 1.1 + 18, q >= 1 ? RED : CHALK, 12);
     }
-    if (u.kind === "fighter" && d < 1000) { const l = proj(v.clone().copy(u.pos).addScaledVector(u.vel, d / 860)); c.fillStyle = ACID; c.beginPath(); c.arc(l.x, l.y, 3, 0, 7); c.fill(); }
+    if (air && d < 1000) { const l = proj(v.clone().copy(u.pos).addScaledVector(u.vel, d / 860)); c.fillStyle = ACID; c.beginPath(); c.arc(l.x, l.y, 3, 0, 7); c.fill(); }
   }
 
   // Reticle follows the ship's true nose
@@ -315,7 +317,7 @@ function drawFullMap(c: CanvasRenderingContext2D, g: Engine, W: number, H: numbe
   c.fillText("ARCHIPELAGO TACTICAL MAP", W / 2, top - 34);
   c.font = `600 13px ${FONT}`;
   c.fillStyle = NEON;
-  c.fillText("HALDEN SECTOR · 9.0 × 9.0 KM · PRESS [M] OR [ESC] TO RESUME", W / 2, top - 14);
+  c.fillText("HALDEN SECTOR · 9.0 × 9.0 KM · PRESS [M] OR [ESC] TO " + (g.mp.active ? "CLOSE · YOUR SHIP IS STILL FLYING" : "RESUME"), W / 2, top - 14);
 
   // Map panel border
   c.shadowColor = "rgba(0, 240, 255, 0.35)";
@@ -458,7 +460,7 @@ function drawFullMap(c: CanvasRenderingContext2D, g: Engine, W: number, H: numbe
   const items: [string, string][] = [
     [NEON, "YOU"],
     [RED, "RELAY / GATE"],
-    [ACID, "INTERCEPTOR"],
+    [ACID, g.mp.active ? "RIVAL" : "INTERCEPTOR"],
     [MAGENTA, "ACE / COLOSSUS"],
   ];
   const gap = 28;

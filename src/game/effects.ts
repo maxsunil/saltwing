@@ -138,7 +138,7 @@ export class Ribbon {
   dispose() { this.mesh.removeFromParent(); this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose(); }
 }
 
-export interface Bolt { on: boolean; p: THREE.Vector3; prev: THREE.Vector3; v: THREE.Vector3; life: number; dmg: number; mine: boolean }
+export interface Bolt { on: boolean; p: THREE.Vector3; prev: THREE.Vector3; v: THREE.Vector3; life: number; dmg: number; mine: boolean; ghost: boolean }
 
 export class Bolts {
   readonly mesh: THREE.InstancedMesh;
@@ -148,16 +148,16 @@ export class Bolts {
     this.mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1, 0), new THREE.MeshBasicMaterial({ fog: false }), n);
     this.mesh.frustumCulled = false;
     for (let i = 0; i < n; i++) {
-      this.list.push({ on: false, p: new THREE.Vector3(), prev: new THREE.Vector3(), v: new THREE.Vector3(), life: 0, dmg: 0, mine: false });
+      this.list.push({ on: false, p: new THREE.Vector3(), prev: new THREE.Vector3(), v: new THREE.Vector3(), life: 0, dmg: 0, mine: false, ghost: false });
       this.mesh.setColorAt(i, new THREE.Color(1, 1, 1));
     }
   }
-  fire(p: THREE.Vector3, v: THREE.Vector3, life: number, dmg: number, mine: boolean) {
+  fire(p: THREE.Vector3, v: THREE.Vector3, life: number, dmg: number, mine: boolean, ghost = false) {
     const b = this.list[this.head];
     this.mesh.setColorAt(this.head, C.setRGB(mine ? 8 : 4.6, mine ? 3 : 5.2, mine ? 1 : 0.6));
     this.mesh.instanceColor!.needsUpdate = true;
     this.head = (this.head + 1) % this.list.length;
-    b.on = true; b.p.copy(p); b.prev.copy(p); b.v.copy(v); b.life = life; b.dmg = dmg; b.mine = mine;
+    b.on = true; b.p.copy(p); b.prev.copy(p); b.v.copy(v); b.life = life; b.dmg = dmg; b.mine = mine; b.ghost = ghost;
   }
   sync() {
     this.list.forEach((b, i) => {
