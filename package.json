@@ -11,6 +11,7 @@
   "dependencies": {
     "@fontsource-variable/instrument-sans": "^6.0.0",
     "@fontsource/big-shoulders-display": "^6.0.1",
+    "@vercel/speed-insights": "^2.1.1",
     "clsx": "2.1.1",
     "react": "19.2.6",
     "react-dom": "19.2.6",
